@@ -27,6 +27,7 @@ export function ProfileSetupForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
+  const [detectedSource, setDetectedSource] = useState<string | null>(null);
 
   useEffect(() => {
     if (!bridge.defaults || defaultsApplied.current) return;
@@ -35,6 +36,16 @@ export function ProfileSetupForm({
     if (bridge.defaults.listenPort) setListenPort(String(bridge.defaults.listenPort));
     if (bridge.defaults.publicHost) setPublicHost(bridge.defaults.publicHost);
     if (bridge.defaults.publicPort) setPublicPort(String(bridge.defaults.publicPort));
+    // Auto-fill the public host when it isn't provided by env/defaults.
+    if (!bridge.defaults.publicHost) {
+      void bridge.detectHost().then((result) => {
+        if (result.host) {
+          setPublicHost((current) => current || (result.host as string));
+          setDetectedSource(result.source);
+        }
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge.defaults]);
 
   const handleCheck = async (): Promise<void> => {
@@ -58,8 +69,11 @@ export function ProfileSetupForm({
   const handleDetectIp = async (): Promise<void> => {
     setDetecting(true);
     try {
-      const ip = await bridge.detectPublicIp();
-      if (ip) setPublicHost(ip);
+      const result = await bridge.detectHost();
+      if (result.host) {
+        setPublicHost(result.host);
+        setDetectedSource(result.source);
+      }
     } finally {
       setDetecting(false);
     }
@@ -194,7 +208,13 @@ export function ProfileSetupForm({
         placeholder="mis. 203.0.113.10 atau p2pod.example.com"
         value={publicHost}
         onChange={(e) => setPublicHost(e.target.value)}
-        helperText="Kosongkan agar Discovery memakai IP yang diamati dari koneksi Anda. Isi untuk Docker atau port-forward."
+        helperText={
+          detectedSource && publicHost
+            ? detectedSource === 'wan'
+              ? `Terdeteksi otomatis (IP publik/WAN): ${publicHost}. Untuk peer di jaringan yang sama, isi IP LAN host (mis. 192.168.1.20).`
+              : `Terdeteksi otomatis (${detectedSource}): ${publicHost}. Ubah manual bila perlu.`
+            : 'Kosongkan agar Discovery memakai IP yang diamati dari koneksi Anda. Isi untuk Docker atau port-forward.'
+        }
       />
 
       <div className="sg-row">
@@ -204,7 +224,7 @@ export function ProfileSetupForm({
           disabled={detecting}
           onClick={() => void handleDetectIp()}
         >
-          {detecting ? '[MENDETEKSI...]' : '[DETEKSI IP PUBLIK]'}
+          {detecting ? '[MENDETEKSI...]' : '[DETEKSI OTOMATIS]'}
         </Button>
         <span style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
           Hasil deteksi hanya saran — pastikan port TCP sudah di-forward di router.

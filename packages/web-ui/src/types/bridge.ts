@@ -24,6 +24,7 @@ export interface PeerAppState {
     publicPort?: number;
     publicEndpoint?: string;
     observedIp?: string;
+    suggestedHost?: string;
   };
   pod: {
     enabled: boolean;
@@ -114,6 +115,14 @@ export interface ProbeResult {
   host: string;
   port: number;
   checkedAt: number;
+  error?: string;
+}
+
+export interface DetectHostResult {
+  ok: boolean;
+  host: string | null;
+  /** Where the value came from: discovery suggestion/observation, WAN, or local NIC. */
+  source: 'discovery' | 'wan' | 'local' | 'none';
   error?: string;
 }
 

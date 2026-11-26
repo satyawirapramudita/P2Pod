@@ -33,6 +33,13 @@ export interface RegisterResponse {
   port: number;
   observedIp: string;
   advertised: boolean;
+  /**
+   * Host the discovery server suggests for clients that are co-located with it
+   * (same Docker host): the server's own configured PUBLIC_HOST/PUBLIC_URL. Lets
+   * an app in a container advertise the host's reachable LAN address instead of
+   * its container IP. Undefined for remote clients.
+   */
+  suggestedHost?: string;
 }
 
 /** Item daftar user online (GET /peers). */

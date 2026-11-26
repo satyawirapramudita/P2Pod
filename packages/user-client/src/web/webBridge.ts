@@ -193,6 +193,54 @@ async function detectPublicIp(): Promise<string | null> {
   return null;
 }
 
+function isLoopbackHost(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host.startsWith('127.');
+}
+
+/** Docker default bridge ranges (172.16.0.0/12) — an address only reachable inside a container. */
+function isContainerBridgeHost(host: string): boolean {
+  if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+  const [a, b] = host.split('.').map((part) => Number(part));
+  return a === 172 && b >= 16 && b <= 31;
+}
+
+/**
+ * Best-effort "what address should peers dial me on" detection, in priority order:
+ *  1. the discovery server's suggested host (same-host/Docker case),
+ *  2. the address discovery observed for us (correct for a remote discovery),
+ *  3. the WAN public IP (needs router port-forwarding),
+ *  4. the locally detected NIC IP.
+ */
+async function detectHost(app: PeerApp | null): Promise<{ host: string | null; source: string }> {
+  const local = app?.getState().local;
+
+  const suggested = local?.suggestedHost;
+  if (suggested && isValidHost(suggested)) {
+    return { host: suggested.replace(/^\[|\]$/g, ''), source: 'discovery' };
+  }
+
+  const observed = local?.observedIp;
+  if (
+    observed &&
+    observed !== 'unknown' &&
+    !isLoopbackHost(observed) &&
+    !isContainerBridgeHost(observed) &&
+    isValidHost(observed)
+  ) {
+    return { host: observed.replace(/^\[|\]$/g, ''), source: 'discovery' };
+  }
+
+  const wan = await detectPublicIp();
+  if (wan) return { host: wan, source: 'wan' };
+
+  const nic = local?.localIp;
+  if (nic && !isLoopbackHost(nic) && isValidHost(nic)) {
+    return { host: nic.replace(/^\[|\]$/g, ''), source: 'local' };
+  }
+
+  return { host: null, source: 'none' };
+}
+
 export class WebBridge {
   private readonly preferredUiPort: number;
   private readonly uiHost: string;
@@ -883,6 +931,17 @@ export class WebBridge {
         return;
       }
       this.sendJson(res, 200, { ok: true, ip });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/network/detect-host') {
+      const result = await detectHost(this.app);
+      this.sendJson(res, 200, {
+        ok: Boolean(result.host),
+        host: result.host,
+        source: result.source,
+        error: result.host ? undefined : 'Tidak bisa mendeteksi public host. Isi manual.',
+      });
       return;
     }
 

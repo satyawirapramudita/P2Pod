@@ -104,15 +104,22 @@ function pickFromInterfaces(): string {
   for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
     for (const address of addresses ?? []) {
       const isIpv4 = address.family === 'IPv4' || (address.family as unknown) === 4;
-      if (isIpv4 && !address.internal) {
+      if (isIpv4 && !address.internal && !address.address.startsWith('169.254.')) {
         candidates.push({ name, ip: address.address });
       }
     }
   }
   if (candidates.length === 0) return '';
-  const preferred =
-    candidates.find((candidate) => /wi-?fi|wlan|wireless|ethernet|en\d|eth\d/i.test(candidate.name)) ?? candidates[0];
-  return preferred.ip;
+  // Skip virtual adapters (WSL/Hyper-V/VPN/Docker), then prefer Wi-Fi/Ethernet.
+  const isVirtual = (name: string): boolean =>
+    /vethernet|wsl|hyper-?v|virtual|docker|tailscale|zerotier|vpn|loopback|bluetooth|tap|tun/i.test(name);
+  const rank = (name: string): number => {
+    if (isVirtual(name)) return 2;
+    if (/wi-?fi|wlan|wireless|ethernet|en\d|eth\d/i.test(name)) return 0;
+    return 1;
+  };
+  const sorted = [...candidates].sort((a, b) => rank(a.name) - rank(b.name));
+  return sorted[0].ip;
 }
 
 /**

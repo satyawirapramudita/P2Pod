@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BridgeDefaults,
   ChatSummary,
+  DetectHostResult,
   OnlinePeerItem,
   PeerAppState,
   PodLoginProgress,
@@ -71,6 +72,7 @@ export interface BridgeClientData {
   deleteProfile: (homeDir: string) => Promise<void>;
   updateProfileNetwork: (params: UpdateNetworkParams) => Promise<void>;
   detectPublicIp: () => Promise<string | null>;
+  detectHost: () => Promise<DetectHostResult>;
   checkDiscovery: (url: string) => Promise<{ ok: boolean; url: string; error?: string }>;
   probePublicEndpoint: () => Promise<ProbeResult>;
   startPodLogin: (params: {
@@ -488,6 +490,14 @@ export function useBridgeClient(): BridgeClientData {
     }
   }, []);
 
+  const detectHost = useCallback(async (): Promise<DetectHostResult> => {
+    try {
+      return await apiFetch<DetectHostResult>('/api/network/detect-host');
+    } catch (err: any) {
+      return { ok: false, host: null, source: 'none', error: err?.message ?? 'Gagal mendeteksi host.' };
+    }
+  }, []);
+
   const checkDiscovery = useCallback(
     async (url: string): Promise<{ ok: boolean; url: string; error?: string }> => {
       const data = await apiFetch<{ ok: boolean; url: string; error?: string }>('/api/discovery/check', {
@@ -583,6 +593,7 @@ export function useBridgeClient(): BridgeClientData {
     deleteProfile,
     updateProfileNetwork,
     detectPublicIp,
+    detectHost,
     checkDiscovery,
     probePublicEndpoint,
     startPodLogin,

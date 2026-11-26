@@ -65,7 +65,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
     createProfile,
     deleteProfile,
     updateProfileNetwork,
-    detectPublicIp,
+    detectHost,
     probePublicEndpoint,
     startPodLogin,
     linkPodIdentity,
@@ -101,6 +101,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
   const [detectingIp, setDetectingIp] = useState(false);
+  const [detectedSource, setDetectedSource] = useState<string | null>(null);
 
   // Pod Login Form
   const [podAuthMode, setPodAuthMode] = useState<'browser' | 'account'>('browser');
@@ -198,15 +199,32 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
     }
   };
 
+  const handleDetectHost = async (): Promise<void> => {
+    setDetectingIp(true);
+    try {
+      const result = await detectHost();
+      if (result.host) {
+        setNetworkPublicHost(result.host);
+        setDetectedSource(result.source);
+      }
+    } finally {
+      setDetectingIp(false);
+    }
+  };
+
   const openNetworkModal = (): void => {
     setNetworkDiscoveryUrl(state?.local.discoveryUrl ?? defaults?.discoveryUrl ?? 'http://localhost:4000');
     setNetworkListenPort(String(state?.local.listenPort ?? defaults?.listenPort ?? 5000));
-    setNetworkPublicHost(state?.local.publicHost ?? '');
+    const existingHost = state?.local.publicHost ?? '';
+    setNetworkPublicHost(existingHost);
     setNetworkPublicPort(state?.local.publicPort ? String(state.local.publicPort) : '');
     setNetworkDiscoveryToken('');
     setNetworkError(null);
     setProbeResult(null);
+    setDetectedSource(null);
     setNetworkModalOpen(true);
+    // Auto-fill the public host when it isn't configured yet (never overwrite a saved value).
+    if (!existingHost) void handleDetectHost();
   };
 
   const handleNetworkSubmit = async (e: React.FormEvent): Promise<void> => {
@@ -241,16 +259,6 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
       setNetworkModalOpen(false);
     } catch (err: any) {
       setNetworkError(err?.message ?? 'Gagal menyimpan pengaturan jaringan.');
-    }
-  };
-
-  const handleDetectPublicIp = async (): Promise<void> => {
-    setDetectingIp(true);
-    try {
-      const ip = await detectPublicIp();
-      if (ip) setNetworkPublicHost(ip);
-    } finally {
-      setDetectingIp(false);
     }
   };
 
@@ -1091,7 +1099,13 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
             placeholder="203.0.113.10 atau p2pod.example.com"
             value={networkPublicHost}
             onChange={(e) => setNetworkPublicHost(e.target.value)}
-            helperText="Kosongkan untuk memakai IP yang diamati Discovery. Isi manual untuk Docker/port-forward."
+            helperText={
+              detectedSource && networkPublicHost
+                ? detectedSource === 'wan'
+                  ? `Terdeteksi otomatis (IP publik/WAN): ${networkPublicHost}. Untuk peer di jaringan yang sama, isi IP LAN host (mis. 192.168.1.20) atau jalankan "npm run host:ip".`
+                  : `Terdeteksi otomatis (${detectedSource}): ${networkPublicHost}. Ubah manual bila perlu.`
+                : 'Kosongkan untuk memakai IP yang diamati Discovery. Isi manual untuk Docker/port-forward.'
+            }
           />
 
           <div className="sg-row">
@@ -1099,9 +1113,9 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
               variant="secondary"
               size="sm"
               disabled={detectingIp}
-              onClick={() => void handleDetectPublicIp()}
+              onClick={() => void handleDetectHost()}
             >
-              {detectingIp ? '[MENDETEKSI...]' : '[DETEKSI IP PUBLIK]'}
+              {detectingIp ? '[MENDETEKSI...]' : '[DETEKSI OTOMATIS]'}
             </Button>
             <Button variant="cyan" size="sm" disabled={probeBusy} onClick={() => void handleProbe()}>
               {probeBusy ? '[MENGUJI...]' : '[UJI PORT PUBLIK]'}

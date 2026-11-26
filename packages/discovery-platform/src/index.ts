@@ -88,6 +88,43 @@ function isPrivateHost(host: string): boolean {
   return false;
 }
 
+/** True for Docker default bridge ranges (172.16.0.0/12) — i.e. a container IP. */
+function isContainerBridgeHost(host: string): boolean {
+  if (net.isIP(host) !== 4) return false;
+  const [a, b] = host.split('.').map((part) => Number(part));
+  return a === 172 && b >= 16 && b <= 31;
+}
+
+/**
+ * True only for an unambiguous "same host as the discovery" signal (loopback).
+ *
+ * Note: a container-bridge observed IP is NOT usable here — Docker's port proxy
+ * rewrites every remote client's source to the gateway, so it cannot tell a
+ * co-located container apart from a remote peer. Suggesting the server's host in
+ * that case would hand remote peers the wrong address.
+ */
+function isCoLocatedClient(observedIp: string): boolean {
+  if (!observedIp || observedIp === 'unknown') return false;
+  return observedIp.startsWith('127.');
+}
+
+/** The discovery server's own configured public host (from PUBLIC_URL or PUBLIC_HOST). */
+function serverPublicHost(): string | undefined {
+  if (PUBLIC_URL) {
+    try {
+      const host = new URL(PUBLIC_URL).hostname.replace(/^\[|\]$/g, '');
+      if (isValidHost(host)) return host;
+    } catch {
+      // fall through to PUBLIC_HOST
+    }
+  }
+  if (PUBLIC_HOST) {
+    const host = PUBLIC_HOST.trim().replace(/^\[|\]$/g, '');
+    if (isValidHost(host)) return host;
+  }
+  return undefined;
+}
+
 function short(peerId: string): string {
   return `${peerId.slice(0, 10)}...`;
 }
@@ -189,13 +226,27 @@ app.post('/register', requireDiscoveryToken, (req, res) => {
   // (same machine, LAN, or container network), or when the client advertises the
   // same address discovery already observed. The external port is always safe to
   // accept because it only affects this peer's own record (router port-forwarding).
+  // A client running in Docker often claims its container IP (172.16/12). If the
+  // server observed a different, usable address, trust the observation — that is
+  // the address other peers can actually reach.
+  const containerClaimMismatch =
+    isContainerBridgeHost(claimedHost) &&
+    observedIp.length > 0 &&
+    observedIp !== 'unknown' &&
+    claimedHost !== observedIp;
+
   const canAdvertiseHost =
     ALLOW_ADVERTISE &&
     claimedHost.length > 0 &&
+    !containerClaimMismatch &&
     (isPrivateHost(observedIp) || observedIp === 'unknown' || claimedHost === observedIp);
   const effectiveHost = canAdvertiseHost ? claimedHost : observedIp;
   const effectivePort = ALLOW_ADVERTISE && claimedPort > 0 ? claimedPort : portNum;
   const advertised = effectiveHost !== observedIp || effectivePort !== portNum;
+
+  // Co-located (Docker) clients cannot discover the host's LAN IP from inside
+  // their container; hand them the server's own configured public host.
+  const suggestedHost = isCoLocatedClient(observedIp) ? serverPublicHost() : undefined;
 
   const target = typeof targetPeerId === 'string' && targetPeerId.length > 0 ? targetPeerId : undefined;
   const record: PeerRecord = {
@@ -222,6 +273,7 @@ app.post('/register', requireDiscoveryToken, (req, res) => {
     port: record.port,
     observedIp,
     advertised,
+    suggestedHost,
   };
   res.json(response);
 });

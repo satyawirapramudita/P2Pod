@@ -33,7 +33,8 @@
     "pod:link": "ts-node packages/user-client/src/main.ts pod-link",
     "pod:stop": "ts-node scripts/pod-stop.ts",
     "setup:pod": "ts-node scripts/setup-pod-account.ts",
-    "test:e2e": "node scripts/e2e-connectivity.cjs"
+    "test:e2e": "node scripts/e2e-connectivity.cjs",
+    "host:ip": "node scripts/detect-host-ip.cjs"
   },
   "devDependencies": {
     "@solid/community-server": "^7.3.0",

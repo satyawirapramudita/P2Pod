@@ -63,12 +63,12 @@ function killTree(child) {
   }
 }
 
-async function startDiscovery(port) {
+async function startDiscovery(port, extraEnv = {}) {
   if (!fs.existsSync(DISCOVERY_ENTRY)) {
     throw new Error(`missing build output: ${DISCOVERY_ENTRY} (run npm run build)`);
   }
   const child = spawn(process.execPath, [DISCOVERY_ENTRY], {
-    env: { ...process.env, PORT: String(port) },
+    env: { ...process.env, PORT: String(port), ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (VERBOSE) child.stdout.on('data', (d) => process.stdout.write(`[disc:${port}] ${d}`));
@@ -240,6 +240,71 @@ async function scenarioContainerWarning(tmpRoot) {
   return warned;
 }
 
+// ---------------------------------------------------------------------------
+// Scenario 4: discovery host detection (observed vs container claim + suggestion)
+// ---------------------------------------------------------------------------
+function localLanIp() {
+  const candidates = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      const isV4 = a.family === 'IPv4' || a.family === 4;
+      if (isV4 && !a.internal && !a.address.startsWith('169.254.')) {
+        candidates.push({ name, ip: a.address });
+      }
+    }
+  }
+  const isVirtual = (name) => /vethernet|wsl|hyper-?v|virtual|docker|tailscale|zerotier|vpn|loopback|bluetooth|tap|tun/i.test(name);
+  const rank = (name) => (isVirtual(name) ? 2 : /wi-?fi|wlan|wireless|ethernet|en\d|eth\d/i.test(name) ? 0 : 1);
+  candidates.sort((a, b) => rank(a.name) - rank(b.name));
+  return candidates[0] ? candidates[0].ip : null;
+}
+
+async function registerRaw(base, body) {
+  const res = await fetch(`${base}/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+async function scenarioDiscoveryHostDetection() {
+  log('\n=== SCENARIO 4: discovery prefers observed over container claim + suggests host ===');
+  const lanIp = localLanIp();
+  log(`  local LAN IP: ${lanIp || '(none)'}`);
+  const disc = await startDiscovery(4005, { PUBLIC_HOST: lanIp || '' });
+
+  // A) container claim over loopback -> server should suggest its own public host
+  const loopback = await registerRaw('http://127.0.0.1:4005', {
+    peerId: 'test-loopback',
+    port: 5000,
+    publicHost: '172.22.0.3',
+    ip: '172.22.0.3',
+  });
+  log(`  [loopback] observedIp=${loopback.body?.observedIp} suggestedHost=${loopback.body?.suggestedHost}`);
+  const loopbackOk = loopback.status === 200 && loopback.body?.suggestedHost === lanIp;
+
+  // B) container claim over the LAN IP -> server should advertise the observed (LAN) IP
+  let lanOk = true;
+  if (lanIp) {
+    const viaLan = await registerRaw(`http://${lanIp}:4005`, {
+      peerId: 'test-lan',
+      port: 5000,
+      publicHost: '172.22.0.3',
+      ip: '172.22.0.3',
+    });
+    log(`  [via LAN] observedIp=${viaLan.body?.observedIp} advertisedIp=${viaLan.body?.ip}`);
+    lanOk = viaLan.status === 200 && viaLan.body?.observedIp === lanIp && viaLan.body?.ip === lanIp;
+  } else {
+    log('  (no LAN IP available — skipping the via-LAN assertion)');
+  }
+
+  const pass = loopbackOk && lanOk;
+  log(`  SCENARIO 4 RESULT: ${pass ? 'PASS' : 'FAIL'}`);
+  disc.stop();
+  return pass;
+}
+
 async function main() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pod-e2e-'));
   log(`temp profiles: ${tmpRoot}`);
@@ -262,15 +327,24 @@ async function main() {
     log(`  SCENARIO 3 ERROR: ${err.stack || err.message}`);
     results.containerWarning = false;
   }
+  try {
+    results.hostDetection = await scenarioDiscoveryHostDetection();
+  } catch (err) {
+    log(`  SCENARIO 4 ERROR: ${err.stack || err.message}`);
+    results.hostDetection = false;
+  }
 
   log('\n=== SUMMARY ===');
   log(`  Scenario 1 (shared discovery works):        ${results.shared ? 'PASS' : 'FAIL'}`);
   log(`  Scenario 2 (two discoveries -> invisible):  ${results.twoDiscoveries ? 'BUG REPRODUCED' : 'not reproduced'}`);
   log(`  Scenario 3 (container endpoint warning):    ${results.containerWarning ? 'PASS' : 'FAIL'}`);
+  log(`  Scenario 4 (discovery host detection):      ${results.hostDetection ? 'PASS' : 'FAIL'}`);
 
   // PeerApp keeps timers/handles alive; exit explicitly so the harness terminates.
   await delay(300);
-  process.exit(results.shared && results.twoDiscoveries && results.containerWarning ? 0 : 1);
+  process.exit(
+    results.shared && results.twoDiscoveries && results.containerWarning && results.hostDetection ? 0 : 1
+  );
 }
 
 main();

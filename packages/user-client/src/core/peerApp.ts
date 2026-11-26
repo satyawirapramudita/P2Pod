@@ -73,6 +73,7 @@ export interface PeerAppState {
     publicPort?: number;
     publicEndpoint?: string;
     observedIp?: string;
+    suggestedHost?: string;
   };
   pod: {
     enabled: boolean;
@@ -235,6 +236,7 @@ export class PeerApp extends EventEmitter {
         publicPort,
         publicEndpoint,
         observedIp,
+        suggestedHost: this.discovery.observed?.suggestedHost,
       },
       pod: {
         enabled: Boolean(this.pod),
