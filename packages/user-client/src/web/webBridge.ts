@@ -403,8 +403,8 @@ export class WebBridge {
       listenPort?: number;
       podUrl?: string;
       podDisabled?: boolean;
-      publicHost?: string;
-      publicPort?: number;
+      publicHost?: string | null;
+      publicPort?: number | null;
       discoveryToken?: string;
     } = {}
   ): Promise<boolean> {
@@ -455,20 +455,27 @@ export class WebBridge {
       }
     }
 
+    const effectivePublicHost =
+      overrides.publicHost === null
+        ? undefined
+        : (normalizePublicHost(overrides.publicHost) ??
+          envPublicHost ??
+          normalizePublicHost(config.network?.publicHost));
+    const effectivePublicPort =
+      overrides.publicPort === null
+        ? undefined
+        : (overrides.publicPort ??
+          (Number.isInteger(envPublicPort) && envPublicPort > 0 ? envPublicPort : undefined) ??
+          config.network?.publicPort);
+
     const app = new PeerApp({
       identity,
       homeDir: resolvedHome,
       discoveryUrl,
       listenPort,
       podUrl,
-      publicHost:
-        normalizePublicHost(overrides.publicHost) ??
-        envPublicHost ??
-        normalizePublicHost(config.network?.publicHost),
-      publicPort:
-        overrides.publicPort ??
-        (Number.isInteger(envPublicPort) && envPublicPort > 0 ? envPublicPort : undefined) ??
-        config.network?.publicPort,
+      publicHost: effectivePublicHost,
+      publicPort: effectivePublicPort,
       discoveryToken:
         overrides.discoveryToken ?? envDiscoveryToken ?? config.network?.discoveryToken,
       mode: 'daemon',
@@ -742,15 +749,21 @@ export class WebBridge {
         podUrl: typeof body.podUrl === 'string' && body.podUrl.trim() ? body.podUrl.trim() : undefined,
         podDisabled: body.podDisabled === true,
         publicHost:
-          typeof body.publicHost === 'string' && body.publicHost.trim()
-            ? body.publicHost.trim()
-            : process.env.P2P_PUBLIC_HOST?.trim() || undefined,
+          body.publicHost === null
+            ? undefined
+            : typeof body.publicHost === 'string'
+              ? body.publicHost.trim() || undefined
+              : process.env.P2P_PUBLIC_HOST?.trim() || undefined,
         publicPort:
-          typeof body.publicPort === 'number'
-            ? body.publicPort
-            : Number.isInteger(envPublicPort) && envPublicPort > 0
-              ? envPublicPort
-              : undefined,
+          body.publicPort === null
+            ? undefined
+            : typeof body.publicPort === 'number'
+              ? body.publicPort
+              : body.publicHost === ''
+                ? undefined
+                : Number.isInteger(envPublicPort) && envPublicPort > 0
+                  ? envPublicPort
+                  : undefined,
         discoveryToken:
           typeof body.discoveryToken === 'string' && body.discoveryToken.trim()
             ? body.discoveryToken.trim()
@@ -761,7 +774,13 @@ export class WebBridge {
         await this.app.stopNode('Berpindah ke profil baru...');
       }
       try {
-        await this.bootPeerApp(homeDir);
+        await this.bootPeerApp(homeDir, {
+          discoveryUrl: result.config.discoveryUrl,
+          listenPort: result.config.listenPort,
+          publicHost: result.config.network?.publicHost ?? null,
+          publicPort: result.config.network?.publicPort ?? null,
+          discoveryToken: result.config.network?.discoveryToken,
+        });
       } catch (err) {
         if (loadConfig(previousHome)) {
           await this.bootPeerApp(previousHome).catch(() => undefined);
@@ -848,8 +867,8 @@ export class WebBridge {
         await this.bootPeerApp(this.currentHomeDir, {
           discoveryUrl: updated.discoveryUrl,
           listenPort: updated.listenPort,
-          publicHost: updated.network?.publicHost,
-          publicPort: updated.network?.publicPort,
+          publicHost: updated.network?.publicHost ?? null,
+          publicPort: updated.network?.publicPort ?? null,
           discoveryToken: updated.network?.discoveryToken,
         });
       } catch (err) {

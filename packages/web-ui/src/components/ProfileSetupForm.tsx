@@ -79,7 +79,7 @@ export function ProfileSetupForm({
         displayName: name,
         discoveryUrl: discoveryUrl.trim(),
         listenPort: portNum,
-        publicHost: keepManualHost ? publicHost.trim() || undefined : undefined,
+        publicHost: keepManualHost ? publicHost.trim() : '',
         publicPort: publicPortNum,
         discoveryToken:
           networkMode === 'internet' ? discoveryToken.trim() || undefined : undefined,
