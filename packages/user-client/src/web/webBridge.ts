@@ -66,6 +66,7 @@ export interface BridgeDefaults {
   publicHost?: string;
   publicPort?: number;
   hasDiscoveryToken: boolean;
+  inDocker: boolean;
 }
 
 const MAX_LOG_ENTRIES = 200;
@@ -371,12 +372,14 @@ export class WebBridge {
   private defaults(): BridgeDefaults {
     const port = Number(process.env.P2P_LISTEN_PORT ?? 5000);
     const publicPort = Number(process.env.P2P_PUBLIC_PORT ?? '');
+    const inDocker = fs.existsSync('/.dockerenv') || process.env.P2POD_UI_HOST === '0.0.0.0';
     return {
       discoveryUrl: process.env.P2P_DISCOVERY_URL?.trim() || 'http://localhost:4000',
       listenPort: Number.isInteger(port) && port > 0 ? port : 5000,
       publicHost: process.env.P2P_PUBLIC_HOST?.trim() || undefined,
       publicPort: Number.isInteger(publicPort) && publicPort > 0 ? publicPort : undefined,
       hasDiscoveryToken: Boolean(process.env.P2P_DISCOVERY_TOKEN?.trim()),
+      inDocker,
     };
   }
 

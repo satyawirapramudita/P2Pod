@@ -14,6 +14,7 @@ import {
 import { PeerTopologyGraph } from '../components/ui/PeerTopologyGraph';
 import { NumberedTerminalStream } from '../components/ui/NumberedTerminalStream';
 import { ProfileSetupForm } from '../components/ProfileSetupForm';
+import { inferNetworkMode, NetworkConfigFields, NetworkMode } from '../components/NetworkConfigFields';
 import { BridgeClientData } from '../hooks/useBridgeClient';
 import { ChatSummary, ProbeResult } from '../types/bridge';
 
@@ -65,6 +66,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
     createProfile,
     deleteProfile,
     updateProfileNetwork,
+    checkDiscovery,
     detectPublicIp,
     probePublicEndpoint,
     startPodLogin,
@@ -93,6 +95,8 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
   const [directError, setDirectError] = useState<string | null>(null);
 
   // Network settings form
+  const [networkMode, setNetworkMode] = useState<NetworkMode>('lan');
+  const [networkDockerLan, setNetworkDockerLan] = useState(false);
   const [networkDiscoveryUrl, setNetworkDiscoveryUrl] = useState('');
   const [networkListenPort, setNetworkListenPort] = useState('5000');
   const [networkPublicHost, setNetworkPublicHost] = useState('');
@@ -100,7 +104,6 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
   const [networkDiscoveryToken, setNetworkDiscoveryToken] = useState('');
   const [networkError, setNetworkError] = useState<string | null>(null);
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null);
-  const [detectingIp, setDetectingIp] = useState(false);
 
   // Pod Login Form
   const [podAuthMode, setPodAuthMode] = useState<'browser' | 'account'>('browser');
@@ -199,10 +202,18 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
   };
 
   const openNetworkModal = (): void => {
+    const publicHostValue = state?.local.publicHost ?? '';
+    const publicPortValue = state?.local.publicPort ? String(state.local.publicPort) : '';
+    const initialMode = inferNetworkMode({
+      publicHost: publicHostValue,
+      publicPort: publicPortValue,
+    });
+    setNetworkMode(initialMode);
+    setNetworkDockerLan(Boolean(defaults?.inDocker || publicHostValue));
     setNetworkDiscoveryUrl(state?.local.discoveryUrl ?? defaults?.discoveryUrl ?? 'http://localhost:4000');
     setNetworkListenPort(String(state?.local.listenPort ?? defaults?.listenPort ?? 5000));
-    setNetworkPublicHost(state?.local.publicHost ?? '');
-    setNetworkPublicPort(state?.local.publicPort ? String(state.local.publicPort) : '');
+    setNetworkPublicHost(publicHostValue);
+    setNetworkPublicPort(publicPortValue);
     setNetworkDiscoveryToken('');
     setNetworkError(null);
     setProbeResult(null);
@@ -217,7 +228,11 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
       setNetworkError('Port TCP harus berupa angka antara 1 sampai 65535.');
       return;
     }
-    const publicPortNum = networkPublicPort.trim() ? Number(networkPublicPort) : null;
+
+    const keepManualHost = networkMode === 'internet' || networkDockerLan;
+    const effectivePublicHost = keepManualHost ? networkPublicHost.trim() : '';
+    const publicPortNum =
+      networkMode === 'internet' && networkPublicPort.trim() ? Number(networkPublicPort) : null;
     if (
       publicPortNum !== null &&
       (!Number.isInteger(publicPortNum) || publicPortNum < 1 || publicPortNum > 65535)
@@ -225,7 +240,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
       setNetworkError('Port publik harus berupa angka antara 1 sampai 65535.');
       return;
     }
-    if (networkPublicHost.trim() && !isValidHostInput(networkPublicHost)) {
+    if (effectivePublicHost && !isValidHostInput(effectivePublicHost)) {
       setNetworkError('Public host tidak valid. Gunakan IP, IPv6, atau hostname.');
       return;
     }
@@ -234,23 +249,16 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
       await updateProfileNetwork({
         discoveryUrl: networkDiscoveryUrl.trim(),
         listenPort: portNum,
-        publicHost: networkPublicHost.trim() || null,
+        publicHost: effectivePublicHost || null,
         publicPort: publicPortNum,
-        discoveryToken: networkDiscoveryToken.trim() ? networkDiscoveryToken.trim() : undefined,
+        discoveryToken:
+          networkMode === 'internet' && networkDiscoveryToken.trim()
+            ? networkDiscoveryToken.trim()
+            : undefined,
       });
       setNetworkModalOpen(false);
     } catch (err: any) {
       setNetworkError(err?.message ?? 'Gagal menyimpan pengaturan jaringan.');
-    }
-  };
-
-  const handleDetectPublicIp = async (): Promise<void> => {
-    setDetectingIp(true);
-    try {
-      const ip = await detectPublicIp();
-      if (ip) setNetworkPublicHost(ip);
-    } finally {
-      setDetectingIp(false);
     }
   };
 
@@ -1019,7 +1027,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
       {/* MODAL 3: NETWORK / PUBLIC ENDPOINT */}
       <ModalDialog
         open={networkModalOpen}
-        title="NETWORK // DISCOVERY & PUBLIC ENDPOINT"
+        title="NETWORK // DISCOVERY & MODE JARINGAN"
         onClose={() => setNetworkModalOpen(false)}
       >
         <form
@@ -1027,9 +1035,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
           style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}
         >
           <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--ink-secondary)' }}>
-            Agar peer di jaringan lain bisa menghubungi Anda, port TCP ini harus bisa dijangkau dari
-            internet (port-forward router atau publish Docker). Menyimpan perubahan akan me-restart
-            node dan memutus sesi chat yang sedang aktif.
+            Menyimpan perubahan akan me-restart node dan memutus sesi chat yang sedang aktif.
           </p>
 
           <div
@@ -1042,7 +1048,7 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
           >
             <div>
               <span style={{ color: 'var(--accent-secondary)' }}>PUBLIC_ENDPOINT :</span>{' '}
-              {state.local.publicEndpoint ?? '(auto — belum publik)'}
+              {state.local.publicEndpoint ?? '(auto: mengikuti observed IP)'}
             </div>
             <div>
               <span style={{ color: 'var(--accent-secondary)' }}>OBSERVED_IP :</span>{' '}
@@ -1054,87 +1060,29 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
             </div>
           </div>
 
-          <InputField
-            label="URL Discovery Platform"
-            value={networkDiscoveryUrl}
-            onChange={(e) => setNetworkDiscoveryUrl(e.target.value)}
-            helperText="Server yang sama harus dipakai semua peer."
+          <NetworkConfigFields
+            mode={networkMode}
+            onModeChange={setNetworkMode}
+            discoveryUrl={networkDiscoveryUrl}
+            onDiscoveryUrlChange={setNetworkDiscoveryUrl}
+            listenPort={networkListenPort}
+            onListenPortChange={setNetworkListenPort}
+            publicHost={networkPublicHost}
+            onPublicHostChange={setNetworkPublicHost}
+            publicPort={networkPublicPort}
+            onPublicPortChange={setNetworkPublicPort}
+            discoveryToken={networkDiscoveryToken}
+            onDiscoveryTokenChange={setNetworkDiscoveryToken}
+            discoveryTokenPlaceholder="Kosongkan untuk mempertahankan token yang tersimpan"
+            dockerLanEnabled={networkDockerLan}
+            onDockerLanToggle={setNetworkDockerLan}
+            inDocker={defaults?.inDocker}
+            onCheckDiscovery={checkDiscovery}
+            onDetectPublicIp={detectPublicIp}
+            onProbePublic={handleProbe}
+            probeBusy={probeBusy}
+            probeResult={probeResult}
           />
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-              gap: 'var(--space-sm)',
-            }}
-          >
-            <InputField
-              label="Port TCP listener"
-              type="number"
-              min={1}
-              max={65535}
-              value={networkListenPort}
-              onChange={(e) => setNetworkListenPort(e.target.value)}
-            />
-            <InputField
-              label="Port publik"
-              type="number"
-              min={1}
-              max={65535}
-              placeholder="kosong = sama dengan port listener"
-              value={networkPublicPort}
-              onChange={(e) => setNetworkPublicPort(e.target.value)}
-            />
-          </div>
-
-          <InputField
-            label="Public host / IP"
-            placeholder="203.0.113.10 atau p2pod.example.com"
-            value={networkPublicHost}
-            onChange={(e) => setNetworkPublicHost(e.target.value)}
-            helperText="Kosongkan untuk memakai IP yang diamati Discovery. Isi manual untuk Docker/port-forward."
-          />
-
-          <div className="sg-row">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={detectingIp}
-              onClick={() => void handleDetectPublicIp()}
-            >
-              {detectingIp ? '[MENDETEKSI...]' : '[DETEKSI IP PUBLIK]'}
-            </Button>
-            <Button variant="cyan" size="sm" disabled={probeBusy} onClick={() => void handleProbe()}>
-              {probeBusy ? '[MENGUJI...]' : '[UJI PORT PUBLIK]'}
-            </Button>
-            {probeResult ? (
-              <span
-                style={{
-                  fontSize: '0.75rem',
-                  color: probeResult.reachable ? 'var(--status-success)' : 'var(--status-danger)',
-                }}
-              >
-                {probeResult.reachable
-                  ? `Port terjangkau (${probeResult.host}:${probeResult.port})`
-                  : `Tidak terjangkau: ${probeResult.error ?? 'timeout'}`}
-              </span>
-            ) : null}
-          </div>
-
-          <InputField
-            label="Token Discovery (opsional)"
-            type="password"
-            placeholder="Kosongkan untuk mempertahankan token yang tersimpan"
-            value={networkDiscoveryToken}
-            onChange={(e) => setNetworkDiscoveryToken(e.target.value)}
-          />
-
-          {probeResult && !probeResult.reachable ? (
-            <StatusBanner
-              tone="warning"
-              title="Port publik belum terjangkau"
-              description="Periksa firewall, port-forward router (TCP listener → host), dan pastikan public host/port benar. Jika Anda di CGNAT, koneksi masuk tidak akan bekerja tanpa relay."
-            />
-          ) : null}
 
           {networkError ? (
             <StatusBanner tone="error" title="Pengaturan gagal" description={networkError} />

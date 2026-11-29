@@ -294,31 +294,32 @@ pod-link
 ## 9. Docker commands
 
 ```bash
-docker compose build
+# Client-only (runs P2Pod app without a local discovery container)
 docker compose up -d --build
-docker compose ps
+
+# Host mode (runs both discovery + P2Pod app)
+docker compose --profile host up -d --build
+
+# Discovery-only server
+docker compose up -d --build discovery
+
+docker compose --profile host ps
 docker compose logs -f app
 docker compose logs -f discovery
 docker compose restart app
-docker compose down
+docker compose --profile host down
 ```
 
-Run only the public discovery service:
+Run only the app while pointing to an external discovery server:
 
 ```bash
-docker compose up -d discovery
-```
-
-Run only the app while using an external discovery server:
-
-```bash
-P2P_DISCOVERY_URL=https://discovery.example.com docker compose up -d app --no-deps
+DISCOVERY_URL=https://discovery.example.com docker compose up -d app
 ```
 
 PowerShell:
 
 ```powershell
-$env:P2P_DISCOVERY_URL='https://discovery.example.com'; docker compose up -d app --no-deps
+$env:DISCOVERY_URL='https://discovery.example.com'; docker compose up -d app
 ```
 
 ## 10. Troubleshooting
