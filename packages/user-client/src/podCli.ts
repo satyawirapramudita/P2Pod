@@ -31,6 +31,30 @@ export interface PodLoginCliOptions {
   useBrowser?: boolean;
 }
 
+export function deriveDisplayNameFromWebId(webId: string, podUrl?: string): string {
+  const candidates = [webId, podUrl ?? ''];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      const segments = parsed.pathname
+        .split('/')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== 'profile' && s !== 'card');
+      if (segments.length > 0) {
+        return segments[0].slice(0, 32);
+      }
+      const sub = parsed.hostname.split('.')[0]?.trim();
+      if (sub && sub !== 'localhost' && sub !== 'www') {
+        return sub.slice(0, 32);
+      }
+    } catch {
+      // abaikan URL invalid
+    }
+  }
+  return 'p2pod-user';
+}
+
 export async function linkAndPersistPod(opts: {
   homeDir: string;
   identity: Identity;
@@ -76,6 +100,7 @@ export async function linkAndPersistPod(opts: {
       email: opts.email ?? existing?.pod.email,
       password: opts.password ?? existing?.pod.password,
     },
+    ...(existing?.network ? { network: existing.network } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };

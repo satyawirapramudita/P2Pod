@@ -3,13 +3,14 @@
 
 import * as fs from 'fs';
 import * as http from 'http';
+import * as os from 'os';
 import * as path from 'path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { PeerApp, PeerAppState, PeerChatEvent } from '../core/peerApp';
-import { Identity, fingerprintOf } from '../identity/identity';
-import { loadConfig, saveConfig } from '../config';
+import { Identity, ensureDir, fingerprintOf } from '../identity/identity';
+import { loadConfig, saveConfig, UserConfig } from '../config';
 import { setActiveProfile } from '../activeProfile';
-import { profileName, runRemove, scanProfiles } from '../profiles';
+import { LocalProfile, profileName, runRemove, scanProfiles } from '../profiles';
 import { ensureLocalCssRunning, localCssPortOf, podNameFromDisplayName } from '../modules/pod/provision';
 import {
   DEFAULT_SOLID_ISSUER,
@@ -17,9 +18,9 @@ import {
   loginWithSolidBrowser,
   normalizeIssuerUrl,
 } from '../modules/pod/solidAuth';
-import { linkAndPersistPod } from '../podCli';
+import { deriveDisplayNameFromWebId, linkAndPersistPod } from '../podCli';
 import { createProfile, resolveNewProfileHome, updateProfileSettings } from '../profileSetup';
-import { checkDiscovery, normalizeUrl } from '../wizard';
+import { buildNetworkSettings, checkDiscovery, normalizeUrl } from '../wizard';
 import { isValidHost, normalizePublicHost } from '../discovery/discoveryClient';
 
 export interface WebBridgeOptions {
@@ -1018,6 +1019,12 @@ export class WebBridge {
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/pod/onboard') {
+      const body = await readJsonBody(req);
+      await this.handlePodOnboardApi(body, res);
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/pod/login') {
       if (!this.app || !this.currentIdentity) {
         this.sendJson(res, 409, { error: 'Belum ada profil aktif.' });
@@ -1051,6 +1058,261 @@ export class WebBridge {
     this.sendJson(res, 404, { error: `Endpoint tidak ditemukan: ${method} ${pathname}` });
   }
 
+  private normalizePodIdentity(url?: string): string {
+    return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  private findProfileByPodOrWebId(
+    webId?: string,
+    podUrl?: string,
+    excludeHomeDir?: string
+  ): LocalProfile | null {
+    const targetWebId = this.normalizePodIdentity(webId);
+    const targetPod = this.normalizePodIdentity(podUrl);
+    const exclude = excludeHomeDir ? path.resolve(excludeHomeDir) : null;
+    for (const prof of scanProfiles([this.currentHomeDir])) {
+      if (!prof.config?.pod.enabled) continue;
+      if (exclude && path.resolve(prof.homeDir) === exclude) continue;
+      const profWebId = this.normalizePodIdentity(prof.config.pod.webId);
+      const profPod = this.normalizePodIdentity(prof.config.pod.podUrl);
+      if (targetWebId && profWebId && profWebId === targetWebId) return prof;
+      if (targetPod && profPod && profPod === targetPod) return prof;
+    }
+    return null;
+  }
+
+  private copySolidAuthArtifacts(fromDir: string, toDir: string): void {
+    ensureDir(toDir);
+    for (const filename of ['solid-session.json', 'pod-config.json']) {
+      const src = path.join(fromDir, filename);
+      if (fs.existsSync(src)) {
+        fs.copyFileSync(src, path.join(toDir, filename));
+      }
+    }
+  }
+
+  private async handlePodOnboardApi(body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
+    if (this.podLoginInProgress) {
+      this.sendJson(res, 409, { error: 'Proses login Solid Pod sedang berjalan.' });
+      return;
+    }
+
+    const defaults = this.defaults();
+    const mode = body.mode === 'account' ? 'account' : 'browser';
+    const issuerUrl = normalizeIssuerUrl(
+      typeof body.issuerUrl === 'string' && body.issuerUrl.trim() ? body.issuerUrl : DEFAULT_SOLID_ISSUER
+    );
+    const podUrlOverride = typeof body.podUrl === 'string' && body.podUrl.trim() ? body.podUrl.trim() : undefined;
+    const requestedName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+
+    const rawDiscoveryUrl =
+      typeof body.discoveryUrl === 'string' && body.discoveryUrl.trim()
+        ? body.discoveryUrl.trim()
+        : defaults.discoveryUrl;
+    const discoveryUrl = normalizeUrl(rawDiscoveryUrl);
+    const discoveryProblem = await checkDiscovery(discoveryUrl);
+    if (discoveryProblem) {
+      this.sendJson(res, 400, {
+        error: `Discovery Platform tidak bisa dipakai (${discoveryUrl}): ${discoveryProblem}.`,
+      });
+      return;
+    }
+
+    const listenPort =
+      typeof body.listenPort === 'number' ? body.listenPort : defaults.listenPort;
+    if (!Number.isInteger(listenPort) || listenPort <= 0 || listenPort > 65535) {
+      this.sendJson(res, 400, { error: `Port TCP tidak valid (1-65535): ${listenPort}` });
+      return;
+    }
+
+    const envPublicPort = Number(process.env.P2P_PUBLIC_PORT ?? '');
+    const publicHostInput =
+      body.publicHost === null
+        ? undefined
+        : typeof body.publicHost === 'string'
+          ? body.publicHost.trim() || undefined
+          : defaults.publicHost;
+    const publicPortInput =
+      body.publicPort === null
+        ? undefined
+        : typeof body.publicPort === 'number'
+          ? body.publicPort
+          : body.publicHost === ''
+            ? undefined
+            : Number.isInteger(envPublicPort) && envPublicPort > 0
+              ? envPublicPort
+              : undefined;
+    const discoveryTokenInput =
+      typeof body.discoveryToken === 'string' && body.discoveryToken.trim()
+        ? body.discoveryToken.trim()
+        : process.env.P2P_DISCOVERY_TOKEN?.trim() || undefined;
+
+    let network;
+    try {
+      network = buildNetworkSettings({
+        publicHost: publicHostInput,
+        publicPort: publicPortInput,
+        discoveryToken: discoveryTokenInput,
+      });
+    } catch (err: any) {
+      this.sendJson(res, 400, { error: err?.message ?? 'Pengaturan jaringan tidak valid.' });
+      return;
+    }
+
+    if (mode === 'account' && (typeof body.email !== 'string' || typeof body.password !== 'string' || !body.email || !body.password)) {
+      this.sendJson(res, 400, { error: 'Mode account membutuhkan email dan password.' });
+      return;
+    }
+
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pod-onboard-'));
+    const finalizeOnboard = async (loginResult: {
+      webId: string;
+      podUrl: string;
+      oidcIssuer: string;
+      authMode: 'clientCredentials' | 'oidc';
+    }): Promise<{ webId: string; linkUrl: string; linkedAt: string }> => {
+      const existing = this.findProfileByPodOrWebId(loginResult.webId, loginResult.podUrl);
+      if (existing) {
+        this.copySolidAuthArtifacts(stagingDir, existing.homeDir);
+        const existingIdentity = Identity.loadOrCreate(existing.homeDir, existing.config?.displayName);
+        const linked = await linkAndPersistPod({
+          homeDir: existing.homeDir,
+          identity: existingIdentity,
+          podUrl: loginResult.podUrl,
+          webId: loginResult.webId,
+          oidcIssuer: loginResult.oidcIssuer,
+          authMode: loginResult.authMode,
+          email: mode === 'account' ? String(body.email) : undefined,
+          password: mode === 'account' ? String(body.password) : undefined,
+        });
+        await this.switchProfile(existing.homeDir);
+        this.app?.syncAllChats().catch(() => undefined);
+        return linked;
+      }
+
+      const displayName = requestedName || deriveDisplayNameFromWebId(loginResult.webId, loginResult.podUrl);
+      const preferredHome = typeof body.homeDir === 'string' ? body.homeDir : undefined;
+      const targetHome = resolveNewProfileHome(displayName, preferredHome);
+      ensureDir(targetHome);
+      this.copySolidAuthArtifacts(stagingDir, targetHome);
+
+      const identity = Identity.loadOrCreate(targetHome, displayName);
+      const now = new Date().toISOString();
+      const config: UserConfig = {
+        displayName: identity.displayName,
+        discoveryUrl,
+        listenPort,
+        pod: {
+          enabled: true,
+          podUrl: loginResult.podUrl,
+          webId: loginResult.webId,
+          oidcIssuer: loginResult.oidcIssuer,
+          authMode: loginResult.authMode,
+        },
+        network,
+        createdAt: now,
+        updatedAt: now,
+      };
+      saveConfig(targetHome, config);
+
+      const linked = await linkAndPersistPod({
+        homeDir: targetHome,
+        identity,
+        podUrl: loginResult.podUrl,
+        webId: loginResult.webId,
+        oidcIssuer: loginResult.oidcIssuer,
+        authMode: loginResult.authMode,
+        email: mode === 'account' ? String(body.email) : undefined,
+        password: mode === 'account' ? String(body.password) : undefined,
+      });
+
+      const previousHome = this.currentHomeDir;
+      if (this.app) {
+        await this.app.stopNode('Masuk ke akun Solid Pod baru...');
+      }
+      try {
+        await this.bootPeerApp(targetHome, {
+          discoveryUrl,
+          listenPort,
+          publicHost: network?.publicHost ?? null,
+          publicPort: network?.publicPort ?? null,
+          discoveryToken: network?.discoveryToken,
+        });
+        setActiveProfile(targetHome, identity.displayName);
+        this.app?.syncAllChats().catch(() => undefined);
+        this.broadcastInit();
+      } catch (err) {
+        if (previousHome !== targetHome && loadConfig(previousHome)) {
+          await this.bootPeerApp(previousHome).catch(() => undefined);
+        }
+        throw err;
+      }
+      return linked;
+    };
+
+    if (mode === 'account') {
+      this.podLoginInProgress = true;
+      try {
+        const result = await loginWithSolidAccount({
+          issuerUrl,
+          email: String(body.email),
+          password: String(body.password),
+          homeDir: stagingDir,
+          podUrlOverride,
+        });
+        const linked = await finalizeOnboard(result);
+        this.broadcast({ type: 'podLoginStatus', status: 'completed', webId: linked.webId, podUrl: result.podUrl });
+        this.sendJson(res, 200, { ok: true, linked, state: this.app?.getState() ?? null });
+      } finally {
+        this.podLoginInProgress = false;
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+      }
+      return;
+    }
+
+    this.podLoginInProgress = true;
+    const openBrowserAuto = body.openBrowser !== false;
+    let authUrlResolved = false;
+
+    const authUrlPromise = new Promise<string>((resolve, reject) => {
+      const loginTask = loginWithSolidBrowser({
+        oidcIssuer: issuerUrl,
+        homeDir: stagingDir,
+        podUrlOverride,
+        openBrowserAuto,
+        onAuthUrl: (authUrl) => {
+          authUrlResolved = true;
+          this.broadcast({ type: 'podLoginStatus', status: 'awaiting_browser', authUrl });
+          resolve(authUrl);
+        },
+      });
+
+      loginTask
+        .then(async (result) => {
+          this.broadcast({ type: 'podLoginStatus', status: 'linking', webId: result.webId, podUrl: result.podUrl });
+          const linked = await finalizeOnboard(result);
+          this.broadcast({
+            type: 'podLoginStatus',
+            status: 'completed',
+            webId: linked.webId,
+            podUrl: result.podUrl,
+          });
+        })
+        .catch((err: any) => {
+          const message = err?.message ?? 'Login browser Solid Pod gagal.';
+          this.broadcast({ type: 'podLoginStatus', status: 'error', error: message });
+          if (!authUrlResolved) reject(err);
+        })
+        .finally(() => {
+          this.podLoginInProgress = false;
+          fs.rmSync(stagingDir, { recursive: true, force: true });
+        });
+    });
+
+    const authUrl = await authUrlPromise;
+    this.sendJson(res, 202, { ok: true, status: 'awaiting_browser', authUrl });
+  }
+
   private async handlePodLoginApi(body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
     if (this.podLoginInProgress) {
       this.sendJson(res, 409, { error: 'Proses login Solid Pod sedang berjalan.' });
@@ -1072,15 +1334,23 @@ export class WebBridge {
         this.sendJson(res, 400, { error: 'Mode account membutuhkan email dan password.' });
         return;
       }
+      const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pod-podlogin-'));
       this.podLoginInProgress = true;
       try {
         const result = await loginWithSolidAccount({
           issuerUrl,
           email: body.email,
           password: body.password,
-          homeDir: this.currentHomeDir,
+          homeDir: stagingDir,
           podUrlOverride,
         });
+        const conflict = this.findProfileByPodOrWebId(result.webId, result.podUrl, this.currentHomeDir);
+        if (conflict) {
+          throw new Error(
+            `Solid Pod (${result.webId}) sudah terhubung ke profil "${profileName(conflict)}". Gunakan menu [PROFIL] untuk beralih ke akun tersebut.`
+          );
+        }
+        this.copySolidAuthArtifacts(stagingDir, this.currentHomeDir);
         const linked = await linkAndPersistPod({
           homeDir: this.currentHomeDir,
           identity: this.currentIdentity,
@@ -1092,15 +1362,18 @@ export class WebBridge {
           password: body.password,
         });
         await this.app!.reloadPod(result.podUrl);
+        this.app!.syncAllChats().catch(() => undefined);
         this.broadcast({ type: 'podLoginStatus', status: 'completed', webId: linked.webId, podUrl: result.podUrl });
         this.sendJson(res, 200, { ok: true, linked, state: this.app!.getState() });
       } finally {
         this.podLoginInProgress = false;
+        fs.rmSync(stagingDir, { recursive: true, force: true });
       }
       return;
     }
 
     // Mode browser (OIDC PKCE): kembalikan authUrl ke client segera, lalu lanjutkan linking di background
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pod-podlogin-'));
     this.podLoginInProgress = true;
     const openBrowserAuto = body.openBrowser !== false;
     let authUrlResolved = false;
@@ -1108,7 +1381,7 @@ export class WebBridge {
     const authUrlPromise = new Promise<string>((resolve, reject) => {
       const loginTask = loginWithSolidBrowser({
         oidcIssuer: issuerUrl,
-        homeDir: this.currentHomeDir,
+        homeDir: stagingDir,
         podUrlOverride,
         openBrowserAuto,
         onAuthUrl: (authUrl) => {
@@ -1120,7 +1393,14 @@ export class WebBridge {
 
       loginTask
         .then(async (result) => {
+          const conflict = this.findProfileByPodOrWebId(result.webId, result.podUrl, this.currentHomeDir);
+          if (conflict) {
+            throw new Error(
+              `Solid Pod (${result.webId}) sudah terhubung ke profil "${profileName(conflict)}". Gunakan menu [PROFIL] untuk beralih ke akun tersebut.`
+            );
+          }
           this.broadcast({ type: 'podLoginStatus', status: 'linking', webId: result.webId, podUrl: result.podUrl });
+          this.copySolidAuthArtifacts(stagingDir, this.currentHomeDir);
           const linked = await linkAndPersistPod({
             homeDir: this.currentHomeDir,
             identity: this.currentIdentity!,
@@ -1130,6 +1410,7 @@ export class WebBridge {
             authMode: result.authMode,
           });
           await this.app!.reloadPod(result.podUrl);
+          this.app!.syncAllChats().catch(() => undefined);
           this.broadcast({
             type: 'podLoginStatus',
             status: 'completed',
@@ -1144,6 +1425,7 @@ export class WebBridge {
         })
         .finally(() => {
           this.podLoginInProgress = false;
+          fs.rmSync(stagingDir, { recursive: true, force: true });
         });
     });
 

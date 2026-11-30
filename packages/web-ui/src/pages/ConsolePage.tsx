@@ -924,7 +924,6 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
           >
             <ProfileSetupForm
               bridge={bridge}
-              submitLabel="Buat & Aktifkan Profil"
               onCreated={() => {
                 setShowCreateProfile(false);
                 setProfileModalOpen(false);
@@ -962,6 +961,11 @@ export function ConsolePage({ bridge }: ConsolePageProps): React.ReactElement {
                       {prof.publicHost
                         ? `public: ${prof.publicHost}:${prof.publicPort ?? prof.listenPort ?? '-'}`
                         : 'public: auto'}
+                    </div>
+                    <div className="roster-item__sub">
+                      {prof.pod?.enabled
+                        ? `pod: ${prof.pod.webId ?? prof.pod.podUrl ?? 'terhubung'}`
+                        : 'pod: lokal saja'}
                     </div>
                   </div>
                 </div>
