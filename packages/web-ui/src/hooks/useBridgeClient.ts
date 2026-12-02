@@ -31,6 +31,20 @@ export interface CreateProfileParams {
   discoveryToken?: string;
 }
 
+export interface StartPodOnboardParams {
+  mode: 'browser' | 'account';
+  issuerUrl?: string;
+  email?: string;
+  password?: string;
+  podUrl?: string;
+  displayName?: string;
+  discoveryUrl: string;
+  listenPort?: number;
+  publicHost?: string;
+  publicPort?: number;
+  discoveryToken?: string;
+}
+
 export interface UpdateNetworkParams {
   discoveryUrl?: string;
   listenPort?: number;
@@ -82,6 +96,8 @@ export interface BridgeClientData {
     password?: string;
     podUrl?: string;
   }) => Promise<void>;
+  startPodOnboard: (params: StartPodOnboardParams) => Promise<void>;
+  resetPodLogin: () => void;
   linkPodIdentity: () => Promise<void>;
   clearBridgeError: () => void;
 }
@@ -526,17 +542,14 @@ export function useBridgeClient(): BridgeClientData {
     }
   }, []);
 
-  const startPodLogin = useCallback(
-    async (params: {
-      mode: 'browser' | 'account';
-      issuerUrl?: string;
-      email?: string;
-      password?: string;
-      podUrl?: string;
-    }) => {
+  const runPodAuthEndpoint = useCallback(
+    async (
+      endpoint: string,
+      params: { mode: 'browser' | 'account' } & Record<string, unknown>
+    ) => {
       setPodLogin({ status: params.mode === 'browser' ? 'awaiting_browser' : 'linking' });
       try {
-        const res = await apiFetch<{ authUrl?: string }>('/api/pod/login', {
+        const res = await apiFetch<{ authUrl?: string }>(endpoint, {
           method: 'POST',
           body: JSON.stringify(params),
         });
@@ -550,6 +563,40 @@ export function useBridgeClient(): BridgeClientData {
     },
     []
   );
+
+  const startPodLogin = useCallback(
+    async (params: {
+      mode: 'browser' | 'account';
+      issuerUrl?: string;
+      email?: string;
+      password?: string;
+      podUrl?: string;
+    }) => {
+      await runPodAuthEndpoint('/api/pod/login', params);
+    },
+    [runPodAuthEndpoint]
+  );
+
+  const startPodOnboard = useCallback(
+    async (params: StartPodOnboardParams) => {
+      setProfileBusy(true);
+      setBridgeError(null);
+      try {
+        await runPodAuthEndpoint('/api/pod/onboard', { ...params });
+        if (params.mode === 'account') {
+          await refreshProfiles();
+          await refreshPeers();
+        }
+      } finally {
+        setProfileBusy(false);
+      }
+    },
+    [refreshPeers, refreshProfiles, runPodAuthEndpoint]
+  );
+
+  const resetPodLogin = useCallback(() => {
+    setPodLogin({ status: 'idle' });
+  }, []);
 
   const linkPodIdentity = useCallback(async () => {
     setBridgeError(null);
@@ -597,6 +644,8 @@ export function useBridgeClient(): BridgeClientData {
     checkDiscovery,
     probePublicEndpoint,
     startPodLogin,
+    startPodOnboard,
+    resetPodLogin,
     linkPodIdentity,
     clearBridgeError: () => setBridgeError(null),
   };

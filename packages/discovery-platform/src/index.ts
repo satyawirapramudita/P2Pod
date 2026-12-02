@@ -4,6 +4,7 @@ import * as net from 'net';
 import * as os from 'os';
 import express from 'express';
 import type { OnlinePeer, ProbeResponse, RegisterResponse } from '@p2pod/shared';
+import { DiscoveryStatusSnapshot, renderDiscoveryDashboardHtml } from './dashboard';
 
 interface PeerRecord {
   peerId: string;
@@ -361,6 +362,55 @@ app.get('/health', (_req, res) => {
     allowAdvertise: ALLOW_ADVERTISE,
     tokenRequired: Boolean(DISCOVERY_TOKEN),
   });
+});
+
+function buildStatusSnapshot(): DiscoveryStatusSnapshot {
+  const peerList = [...peers.values()]
+    .map((record) => ({
+      peerId: record.peerId,
+      displayName: record.displayName,
+      webId: record.webId,
+      publicEndpoint: `${record.host}:${record.port}`,
+      observedIp: record.observedIp,
+      advertised: record.advertised,
+      lastSeen: record.lastSeen,
+      reachable: record.reachable,
+      lastProbeAt: record.lastProbeAt,
+    }))
+    .sort(
+      (a, b) =>
+        (a.displayName ?? '').localeCompare(b.displayName ?? '') || a.peerId.localeCompare(b.peerId)
+    );
+
+  return {
+    ok: true,
+    port,
+    uptimeSeconds: Math.floor(process.uptime()),
+    peerTtlSeconds: PEER_TTL_MS / 1000,
+    tokenRequired: Boolean(DISCOVERY_TOKEN),
+    allowAdvertise: ALLOW_ADVERTISE,
+    trustProxy: process.env.TRUST_PROXY === '1',
+    publicUrl: publicBaseUrl(port),
+    lanUrls: lanAddresses().map(({ name, ip }) => ({
+      name,
+      ip,
+      url: `http://${ip}:${port}`,
+    })),
+    peers: peerList,
+  };
+}
+
+app.get('/status', (_req, res) => {
+  res.json(buildStatusSnapshot());
+});
+
+app.get('/', (req, res) => {
+  const accept = req.header('accept') ?? '';
+  if (accept.includes('application/json') && !accept.includes('text/html')) {
+    res.json(buildStatusSnapshot());
+    return;
+  }
+  res.type('html').send(renderDiscoveryDashboardHtml());
 });
 
 const reaper = setInterval(() => {

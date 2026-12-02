@@ -108,6 +108,7 @@ export interface BridgeDefaults {
   publicHost?: string;
   publicPort?: number;
   hasDiscoveryToken: boolean;
+  inDocker?: boolean;
 }
 
 export interface ProbeResult {

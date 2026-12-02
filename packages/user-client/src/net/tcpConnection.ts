@@ -37,26 +37,57 @@ export class TcpConnectionManager {
   private server: net.Server | null = null;
 
   /** Mulai mendengarkan; resolve dengan port aktual yang di-bind. */
-  listen(port: number, onConnection: (conn: ManagedConnection) => void): Promise<number> {
+  async listen(port: number, onConnection: (conn: ManagedConnection) => void): Promise<number> {
+    if (this.server) {
+      await this.closeServer();
+    }
+
     return new Promise((resolve, reject) => {
-      this.server = net.createServer((socket) => {
+      const server = net.createServer((socket) => {
         const conn = new ManagedConnection(socket);
         onConnection(conn);
       });
+      this.server = server;
 
-      this.server.once('error', reject);
-      this.server.listen(port, () => {
-        const address = this.server?.address();
+      server.once('error', (err) => {
+        if (this.server === server) {
+          this.server = null;
+        }
+        try {
+          server.close();
+        } catch {
+          // abaikan
+        }
+        reject(err);
+      });
+      server.listen(port, () => {
+        const address = server.address();
         resolve(typeof address === 'object' && address ? address.port : port);
       });
     });
   }
 
-  closeServer() {
-    if (this.server) {
-      this.server.close();
-      this.server = null;
-    }
+  closeServer(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    if (!server) return Promise.resolve();
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        resolve();
+      };
+
+      server.close(() => finish());
+      const closeAll = (server as unknown as { closeAllConnections?: () => void }).closeAllConnections;
+      if (typeof closeAll === 'function') {
+        closeAll.call(server);
+      }
+      const timer = setTimeout(finish, 1000);
+      timer.unref();
+    });
   }
 
   connect(host: string, port: number): Promise<ManagedConnection> {

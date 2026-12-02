@@ -456,6 +456,37 @@ a:hover {
   padding: 4px 8px;
 }
 
+.ui-check-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 44px;
+  padding: 0.5rem 0.75rem;
+  border: var(--border-width-surface) solid var(--border-default);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.ui-check-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent-secondary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.network-mode-panel {
+  border: var(--border-width-subtle) solid var(--border-default);
+  background-color: var(--surface-muted);
+  padding: var(--space-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
 /* Segmented Tabs */
 .ui-tabs {
   display: grid;

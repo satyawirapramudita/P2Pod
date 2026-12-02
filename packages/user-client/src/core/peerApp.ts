@@ -635,7 +635,7 @@ export class PeerApp extends EventEmitter {
     }
 
     this.discovery.stopHeartbeat();
-    this.tcpManager.closeServer();
+    await this.tcpManager.closeServer();
     this.nodeRunning = false;
     this.boundPort = null;
 

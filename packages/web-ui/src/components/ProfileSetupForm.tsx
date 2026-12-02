@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, InputField, StatusBanner } from '../components/ui/Primitives';
+import { Button, InputField, SelectField, StatusBanner, Tabs } from './ui/Primitives';
+import { inferNetworkMode, NetworkConfigFields, NetworkMode } from './NetworkConfigFields';
 import type { BridgeClientData } from '../hooks/useBridgeClient';
+
+export type AccountEntryMode = 'pod' | 'local';
 
 export interface ProfileSetupFormProps {
   bridge: BridgeClientData;
@@ -10,24 +13,28 @@ export interface ProfileSetupFormProps {
 
 export function ProfileSetupForm({
   bridge,
-  submitLabel = 'Buat Profil & Buka Console',
+  submitLabel,
   onCreated,
 }: ProfileSetupFormProps): React.ReactElement {
   const defaultsApplied = useRef(false);
+  const completedHandled = useRef(false);
+  const [entryMode, setEntryMode] = useState<AccountEntryMode>('pod');
+  const [podAuthMode, setPodAuthMode] = useState<'browser' | 'account'>('browser');
+  const [podIssuer, setPodIssuer] = useState('https://solidcommunity.net');
+  const [podEmail, setPodEmail] = useState('');
+  const [podPassword, setPodPassword] = useState('');
+  const [podUrlOverride, setPodUrlOverride] = useState('');
+
   const [displayName, setDisplayName] = useState('');
-  const [discoveryUrl, setDiscoveryUrl] = useState(defaultsApplied.current ? '' : 'http://localhost:4000');
+  const [networkMode, setNetworkMode] = useState<NetworkMode>('lan');
+  const [dockerLanEnabled, setDockerLanEnabled] = useState(false);
+  const [discoveryUrl, setDiscoveryUrl] = useState('http://localhost:4000');
   const [listenPort, setListenPort] = useState('5000');
   const [publicHost, setPublicHost] = useState('');
   const [publicPort, setPublicPort] = useState('');
   const [discoveryToken, setDiscoveryToken] = useState('');
-  const [podUrl, setPodUrl] = useState('');
-  const [checkState, setCheckState] = useState<{ status: 'idle' | 'ok' | 'error'; message?: string }>({
-    status: 'idle',
-  });
   const [formError, setFormError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [detectedSource, setDetectedSource] = useState<string | null>(null);
 
   useEffect(() => {
     if (!bridge.defaults || defaultsApplied.current) return;
@@ -36,59 +43,35 @@ export function ProfileSetupForm({
     if (bridge.defaults.listenPort) setListenPort(String(bridge.defaults.listenPort));
     if (bridge.defaults.publicHost) setPublicHost(bridge.defaults.publicHost);
     if (bridge.defaults.publicPort) setPublicPort(String(bridge.defaults.publicPort));
-    // Auto-fill the public host when it isn't provided by env/defaults.
-    if (!bridge.defaults.publicHost) {
+    const initialMode = inferNetworkMode({
+      publicHost: bridge.defaults.publicHost,
+      publicPort: bridge.defaults.publicPort,
+    });
+    setNetworkMode(initialMode);
+    setDockerLanEnabled(Boolean(bridge.defaults.inDocker || bridge.defaults.publicHost));
+    if (!bridge.defaults.publicHost && bridge.defaults.inDocker) {
       void bridge.detectHost().then((result) => {
         if (result.host) {
           setPublicHost((current) => current || (result.host as string));
-          setDetectedSource(result.source);
         }
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge.defaults]);
 
-  const handleCheck = async (): Promise<void> => {
-    if (!discoveryUrl.trim()) {
-      setCheckState({ status: 'error', message: 'URL discovery wajib diisi.' });
-      return;
+  useEffect(() => {
+    if (bridge.podLogin.status === 'completed' && !completedHandled.current) {
+      completedHandled.current = true;
+      onCreated?.();
+    } else if (bridge.podLogin.status !== 'completed') {
+      completedHandled.current = false;
     }
-    setCheckState({ status: 'idle' });
-    try {
-      const result = await bridge.checkDiscovery(discoveryUrl);
-      setCheckState(
-        result.ok
-          ? { status: 'ok', message: `Discovery terjangkau: ${result.url}` }
-          : { status: 'error', message: result.error ?? 'Discovery tidak menjawab.' }
-      );
-    } catch (err: any) {
-      setCheckState({ status: 'error', message: err?.message ?? 'Gagal memeriksa discovery.' });
-    }
-  };
-
-  const handleDetectIp = async (): Promise<void> => {
-    setDetecting(true);
-    try {
-      const result = await bridge.detectHost();
-      if (result.host) {
-        setPublicHost(result.host);
-        setDetectedSource(result.source);
-      }
-    } finally {
-      setDetecting(false);
-    }
-  };
+  }, [bridge.podLogin.status, onCreated]);
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     setFormError(null);
     setWarning(null);
 
-    const name = displayName.trim();
-    if (!name) {
-      setFormError('Nama user wajib diisi.');
-      return;
-    }
     if (!discoveryUrl.trim()) {
       setFormError('URL Discovery Platform wajib diisi.');
       return;
@@ -99,7 +82,10 @@ export function ProfileSetupForm({
       setFormError('Port TCP harus berupa angka antara 1 sampai 65535.');
       return;
     }
-    const publicPortNum = publicPort.trim() ? Number(publicPort) : undefined;
+
+    const keepManualHost = networkMode === 'internet' || dockerLanEnabled;
+    const publicPortNum =
+      networkMode === 'internet' && publicPort.trim() ? Number(publicPort) : undefined;
     if (
       publicPortNum !== undefined &&
       (!Number.isInteger(publicPortNum) || publicPortNum < 1 || publicPortNum > 65535)
@@ -108,15 +94,56 @@ export function ProfileSetupForm({
       return;
     }
 
+    const resolvedPublicHost = keepManualHost ? publicHost.trim() : '';
+    const resolvedToken =
+      networkMode === 'internet' ? discoveryToken.trim() || undefined : undefined;
+
+    if (entryMode === 'pod') {
+      if (!podIssuer.trim()) {
+        setFormError('URL Solid Provider wajib diisi.');
+        return;
+      }
+      if (podAuthMode === 'account' && (!podEmail.trim() || !podPassword)) {
+        setFormError('Email dan password akun Solid Pod wajib diisi.');
+        return;
+      }
+      try {
+        await bridge.startPodOnboard({
+          mode: podAuthMode,
+          issuerUrl: podIssuer.trim(),
+          email: podAuthMode === 'account' ? podEmail.trim() : undefined,
+          password: podAuthMode === 'account' ? podPassword : undefined,
+          podUrl: podUrlOverride.trim() || undefined,
+          displayName: displayName.trim() || undefined,
+          discoveryUrl: discoveryUrl.trim(),
+          listenPort: portNum,
+          publicHost: resolvedPublicHost,
+          publicPort: publicPortNum,
+          discoveryToken: resolvedToken,
+        });
+        if (podAuthMode === 'account') {
+          onCreated?.();
+        }
+      } catch (err: any) {
+        setFormError(err?.message ?? 'Login Solid Pod gagal.');
+      }
+      return;
+    }
+
+    const name = displayName.trim();
+    if (!name) {
+      setFormError('Nama tampilan wajib diisi untuk mode lokal.');
+      return;
+    }
+
     try {
       const result = await bridge.createProfile({
         displayName: name,
         discoveryUrl: discoveryUrl.trim(),
         listenPort: portNum,
-        publicHost: publicHost.trim() || undefined,
+        publicHost: resolvedPublicHost,
         publicPort: publicPortNum,
-        discoveryToken: discoveryToken.trim() || undefined,
-        podUrl: podUrl.trim() || undefined,
+        discoveryToken: resolvedToken,
       });
       if (result.warning) setWarning(result.warning);
       onCreated?.();
@@ -125,127 +152,166 @@ export function ProfileSetupForm({
     }
   };
 
+  const buttonText =
+    submitLabel ??
+    (entryMode === 'pod'
+      ? podAuthMode === 'browser'
+        ? 'Login Solid Pod (Browser) & Masuk'
+        : 'Login Akun Pod & Masuk'
+      : 'Buat Akun Lokal & Masuk');
+
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
       style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}
     >
+      <div className="ui-field">
+        <span className="ui-field__label">Jalur Masuk Akun</span>
+        <Tabs
+          ariaLabel="Pilih masuk dengan Solid Pod atau buat akun lokal tanpa Pod"
+          activeTab={entryMode}
+          onSelect={(mode) => {
+            setEntryMode(mode);
+            setFormError(null);
+            bridge.resetPodLogin();
+          }}
+          tabs={[
+            { id: 'pod', label: 'Masuk dengan Solid Pod' },
+            { id: 'local', label: 'Mode Lokal (Tanpa Pod)' },
+          ]}
+        />
+      </div>
+
       <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
-        Buat identitas Ed25519 permanen di perangkat ini. Semua pengaturan lain bisa diubah lagi
-        dari console.
+        {entryMode === 'pod'
+          ? 'Tautkan 1 Solid Pod ke profil perangkat ini. WebID diverifikasi dengan kunci Ed25519 dan riwayat chat otomatis disinkronkan ke Pod Anda.'
+          : 'Mulai cepat tanpa akun cloud. Identitas Ed25519 dan riwayat chat tersimpan lokal, dan bisa dihubungkan ke Solid Pod kapan saja nanti.'}
       </p>
 
-      <InputField
-        label="Nama tampilan"
-        placeholder="mis. satya"
-        value={displayName}
-        onChange={(e) => setDisplayName(e.target.value)}
-        required
-      />
+      {entryMode === 'pod' ? (
+        <div className="network-mode-panel">
+          <SelectField
+            label="Metode Login Solid"
+            value={podAuthMode}
+            onChange={(e) => setPodAuthMode(e.target.value as 'browser' | 'account')}
+            options={[
+              { value: 'browser', label: 'Browser OIDC (solidcommunity.net / Solid-OIDC)' },
+              { value: 'account', label: 'Email & Password (Community Solid Server)' },
+            ]}
+          />
 
-      <InputField
-        label="URL Discovery Platform"
-        placeholder="http://localhost:4000 atau https://discovery.example.com"
-        value={discoveryUrl}
-        onChange={(e) => {
-          setDiscoveryUrl(e.target.value);
-          setCheckState({ status: 'idle' });
-        }}
-        helperText="Server yang menghubungkan Peer ID ke alamat TCP. Untuk lintas jaringan, gunakan discovery yang bisa diakses publik."
-        required
-      />
+          <InputField
+            label="URL Solid Provider / Issuer"
+            placeholder="https://solidcommunity.net atau http://localhost:3000"
+            value={podIssuer}
+            onChange={(e) => setPodIssuer(e.target.value)}
+            required
+          />
 
-      <div className="sg-row">
-        <Button variant="secondary" size="sm" onClick={() => void handleCheck()}>
-          [CEK DISCOVERY]
-        </Button>
-        {checkState.status !== 'idle' ? (
-          <span
-            style={{
-              fontSize: '0.75rem',
-              color:
-                checkState.status === 'ok'
-                  ? 'var(--status-success)'
-                  : 'var(--status-danger)',
-            }}
-          >
-            {checkState.message}
-          </span>
-        ) : null}
-      </div>
+          {podAuthMode === 'account' ? (
+            <>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: 'var(--space-sm)',
+                }}
+              >
+                <InputField
+                  label="Email Akun Solid"
+                  type="email"
+                  placeholder="nama@example.com"
+                  value={podEmail}
+                  onChange={(e) => setPodEmail(e.target.value)}
+                  required
+                />
+                <InputField
+                  label="Password"
+                  type="password"
+                  value={podPassword}
+                  onChange={(e) => setPodPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <InputField
+                label="URL Solid Pod (opsional)"
+                placeholder="Kosongkan untuk deteksi otomatis dari WebID"
+                value={podUrlOverride}
+                onChange={(e) => setPodUrlOverride(e.target.value)}
+              />
+            </>
+          ) : null}
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-          gap: 'var(--space-sm)',
-        }}
-      >
+          <InputField
+            label="Nama tampilan (opsional)"
+            placeholder="Kosongkan untuk memakai nama dari WebID Solid"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            helperText="Jika Solid Pod sudah pernah ditautkan ke profil di perangkat ini, sistem otomatis masuk ke profil tersebut."
+          />
+        </div>
+      ) : (
         <InputField
-          label="Port TCP listener"
-          type="number"
-          min={1}
-          max={65535}
-          value={listenPort}
-          onChange={(e) => setListenPort(e.target.value)}
-          helperText="Port lokal tempat peer menerima koneksi."
+          label="Nama tampilan"
+          placeholder="mis. satya"
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
           required
         />
-        <InputField
-          label="Port publik (opsional)"
-          type="number"
-          min={1}
-          max={65535}
-          placeholder={listenPort || '5000'}
-          value={publicPort}
-          onChange={(e) => setPublicPort(e.target.value)}
-          helperText="Jika router/Docker memetakan port eksternal yang berbeda."
-        />
-      </div>
+      )}
 
-      <InputField
-        label="Public host / IP (opsional)"
-        placeholder="mis. 203.0.113.10 atau p2pod.example.com"
-        value={publicHost}
-        onChange={(e) => setPublicHost(e.target.value)}
-        helperText={
-          detectedSource && publicHost
-            ? detectedSource === 'wan'
-              ? `Terdeteksi otomatis (IP publik/WAN): ${publicHost}. Untuk peer di jaringan yang sama, isi IP LAN host (mis. 192.168.1.20).`
-              : `Terdeteksi otomatis (${detectedSource}): ${publicHost}. Ubah manual bila perlu.`
-            : 'Kosongkan agar Discovery memakai IP yang diamati dari koneksi Anda. Isi untuk Docker atau port-forward.'
+      <NetworkConfigFields
+        mode={networkMode}
+        onModeChange={setNetworkMode}
+        discoveryUrl={discoveryUrl}
+        onDiscoveryUrlChange={setDiscoveryUrl}
+        listenPort={listenPort}
+        onListenPortChange={setListenPort}
+        publicHost={publicHost}
+        onPublicHostChange={setPublicHost}
+        publicPort={publicPort}
+        onPublicPortChange={setPublicPort}
+        discoveryToken={discoveryToken}
+        onDiscoveryTokenChange={setDiscoveryToken}
+        discoveryTokenPlaceholder={
+          bridge.defaults?.hasDiscoveryToken
+            ? 'Diatur oleh environment'
+            : 'Kosongkan jika discovery publik tanpa token'
         }
+        dockerLanEnabled={dockerLanEnabled}
+        onDockerLanToggle={setDockerLanEnabled}
+        inDocker={bridge.defaults?.inDocker}
+        onCheckDiscovery={bridge.checkDiscovery}
+        onDetectPublicIp={bridge.detectPublicIp}
       />
 
-      <div className="sg-row">
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={detecting}
-          onClick={() => void handleDetectIp()}
-        >
-          {detecting ? '[MENDETEKSI...]' : '[DETEKSI OTOMATIS]'}
-        </Button>
-        <span style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
-          Hasil deteksi hanya saran — pastikan port TCP sudah di-forward di router.
-        </span>
-      </div>
+      {entryMode === 'pod' && bridge.podLogin.status === 'awaiting_browser' ? (
+        <StatusBanner
+          tone="warning"
+          title="Menunggu Otorisasi di Browser..."
+          description="Selesaikan login pada provider Solid lalu klik Authorize untuk menautkan akun ke profil ini."
+        />
+      ) : null}
 
-      <InputField
-        label="Token Discovery (opsional)"
-        type="password"
-        placeholder={bridge.defaults?.hasDiscoveryToken ? 'Diatur oleh environment' : 'Kosongkan jika discovery publik tanpa token'}
-        value={discoveryToken}
-        onChange={(e) => setDiscoveryToken(e.target.value)}
-      />
+      {entryMode === 'pod' && bridge.podLogin.status === 'awaiting_browser' && bridge.podLogin.authUrl ? (
+        <div className="sg-row">
+          <a
+            href={bridge.podLogin.authUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="ui-btn ui-btn--cyan ui-btn--sm"
+          >
+            Buka Halaman Login Solid
+          </a>
+        </div>
+      ) : null}
 
-      <InputField
-        label="URL Solid Pod (opsional)"
-        placeholder="http://localhost:3000/nama/ atau https://pod.example.com/"
-        value={podUrl}
-        onChange={(e) => setPodUrl(e.target.value)}
-        helperText="Kosongkan untuk mulai tanpa Solid Pod. Login/link Pod bisa dilakukan dari console."
-      />
+      {entryMode === 'pod' && bridge.podLogin.status === 'linking' ? (
+        <StatusBanner
+          title="Menautkan Identitas ke Solid Pod..."
+          description="Menulis klaim Ed25519 dan menyiapkan console Anda."
+        />
+      ) : null}
 
       {warning ? (
         <StatusBanner tone="warning" title="Profil dibuat dengan catatan" description={warning} />
@@ -257,7 +323,11 @@ export function ProfileSetupForm({
 
       <div className="sg-row" style={{ justifyContent: 'flex-end' }}>
         <Button type="submit" variant="primary" disabled={bridge.profileBusy}>
-          {bridge.profileBusy ? 'Membuat profil...' : submitLabel}
+          {bridge.profileBusy
+            ? entryMode === 'pod'
+              ? 'Memproses Solid Pod...'
+              : 'Membuat profil...'
+            : buttonText}
         </Button>
       </div>
     </form>
